@@ -1,0 +1,72 @@
+name: Terraform Apply
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'terraform/**'
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  terraform-apply:
+    runs-on: ubuntu-latest
+    environment: production
+    steps:
+      - uses: actions/checkout@v4
+
+      # OIDC Authentication
+      - uses: google-github-actions/auth@v1
+        with:
+          workload_identity_provider: ${{ secrets.WORKLOAD_IDENTITY_PROVIDER }}
+          service_account_email: ${{ secrets.SERVICE_ACCOUNT_EMAIL }}
+          token_format: access_token
+          access_token_lifetime: 900s
+
+      - uses: google-github-actions/setup-gcloud@v1
+
+      - uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: 1.7.0
+
+      - name: Terraform Init
+        run: |
+          cd terraform/gcp/bootstrap
+          terraform init \
+            -backend-config="bucket=prod-hcp-management-gcp-001-tfstate" \
+            -backend-config="prefix=terraform/state/bootstrap"
+
+      - name: Terraform Apply
+        run: |
+          cd terraform/gcp/bootstrap
+          terraform apply \
+            -var-file=../../../terraform/gcp/config/orgs/bootstrap.tfvars \
+            -auto-approve
+
+      - name: Post-Apply Verification
+        run: |
+          cd terraform/gcp/bootstrap
+          echo "✅ Verifying infrastructure..."
+          terraform state list
+          echo "✅ Apply successful"
+
+      - name: Slack Notification
+        if: always()
+        uses: slackapi/slack-github-action@v1
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK_URL }}
+          payload: |
+            {
+              "text": "GCP Terraform Bootstrap: ${{ job.status }}",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*GCP Terraform Bootstrap*\nStatus: ${{ job.status }}\nRef: ${{ github.ref }}\nCommit: ${{ github.sha }}"
+                  }
+                }
+              ]
+            }
